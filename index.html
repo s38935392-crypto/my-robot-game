@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Almaz Runner - Endless Run</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: sans-serif; }
+        #ui {
+            position: absolute; top: 20px; left: 20px;
+            color: white; font-size: 24px; font-weight: bold;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+            pointer-events: none;
+            z-index: 10;
+        }
+        #score-value { color: #ffcc00; }
+        
+        #restart-menu {
+            position: absolute; top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center; display: none;
+            background: rgba(0,0,0,0.85); padding: 40px; border-radius: 20px;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+            z-index: 20;
+        }
+        #restart-menu h1 { color: #ff4444; margin-top: 0; font-size: 40px; }
+        #restart-menu p { color: white; font-size: 18px; margin-bottom: 30px; }
+        
+        button {
+            padding: 15px 40px; font-size: 22px; cursor: pointer;
+            background: #ffcc00; border: none; border-radius: 10px;
+            font-weight: bold; color: #333;
+            transition: background 0.2s, transform 0.1s;
+        }
+        button:hover { background: #ffaa00; }
+        button:active { transform: scale(0.95); }
+
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+    <div id="ui">ALMAZLAR: <span id="score-value">0</span></div>
+    
+    <div id="restart-menu">
+        <h1>O'YIN TUGADI!</h1>
+        <p>Siz to'siqqa urildingiz.</p>
+        <button onclick="resetGame()">QAYTA BOSHLASH</button>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/three@0.152.2/build/three.min.js"></script>
+
+    <script>
+        let scene, camera, renderer, player, clock;
+        let objects = []; // Barcha statsionar obyektlar (to'siqlar va almazlar)
+        let lanes = [-2, 0, 2]; // 3 ta yo'lak
+        let currentLane = 1; // Boshlang'ich yo'lak (markaz)
+        let score = 0;
+        let gameActive = true;
+        let playerSpeed = 0.3; // Personajning oldinga yugurish tezligi
+        
+        // O'yin dunyosi uzunligi
+        const worldLength = 5000; 
+
+        init();
+        animate();
+
+        function init() {
+            // SAHNA VA KAMERA
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xa0d8ef); // Chiroyli osmon rangi
+            // Tuman qo'shish (uzoqdagi narsalar asta-sekin ko'rinishi uchun)
+            scene.fog = new THREE.Fog(0xa0d8ef, 10, 100);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            
+            // RENDERER
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            // YORUGLIK
+            const sunLight = new THREE.DirectionalLight(0xffffff, 1.2);
+            sunLight.position.set(5, 15, 10);
+            scene.add(sunLight);
+            scene.add(new THREE.AmbientLight(0x606060));
+
+            // YO'L (Cheksizdek ko'rinishi uchun juda uzun)
+            const groundGeo = new THREE.PlaneGeometry(8, worldLength);
+            const groundMat = new THREE.MeshPhongMaterial({ color: 0x555555 });
+            const ground = new THREE.Mesh(groundGeo, groundMat);
+            ground.rotation.x = -Math.PI / 2;
+            ground.position.z = -worldLength / 2 + 10; // Yo'lni oldinga cho'zish
+            scene.add(ground);
+
+            // YO'LAK CHIZIQLARI
+            for(let i = 0; i < 2; i++) {
+                const lineGeo = new THREE.PlaneGeometry(0.15, worldLength);
+                const lineMat = new THREE.MeshBasicMaterial({color: 0xffffff});
+                const line = new THREE.Mesh(lineGeo, lineMat);
+                line.rotation.x = -Math.PI / 2;
+                line.position.set(i === 0 ? -1 : 1, 0.02, -worldLength / 2 + 10);
+                scene.add(line);
+            }
+
+            // PERSONAJ (Kattalashtirilgan, Subway Surfers uslubida blok)
+            const playerGeo = new THREE.BoxGeometry(1.2, 1.8, 1.2);
+            const playerMat = new THREE.MeshPhongMaterial({ color: 0x33cc33 });
+            player = new THREE.Mesh(playerGeo, playerMat);
+            player.position.y = 0.9;
+            scene.add(player);
+
+            // Kamerani personaj orqasiga o'rnatish
+            camera.position.set(0, 6, 8); // Bir oz balandroq va orqaroq
+
+            clock = new THREE.Clock();
+
+            // BOSHQARUV (Strelkalar)
+            window.addEventListener('keydown', (e) => {
+                if (!gameActive) return;
+                if (e.key === "ArrowLeft" && currentLane > 0) currentLane--;
+                if (e.key === "ArrowRight" && currentLane < 2) currentLane++;
+            });
+
+            // OBYEKTLARNI JOYLASHTIRISH (To'siqlar va Almazlar)
+            spawnStaticObjects();
+        }
+
+        function spawnStaticObjects() {
+            // O'yin yo'li bo'ylab obyektlarni oldindan joylashtiramiz
+            for (let z = -30; z > -worldLength + 100; z -= 15) { // Har 15 metrda
+                
+                const randomLane = Math.floor(Math.random() * 3);
+                
+                // 70% ehtimollik bilan almaz, 30% ehtimollik bilan to'siq
+                if (Math.random() > 0.3) {
+                    // ALMAZ (Sariq shar o'rniga, ko'k ko'p qirrali shakl)
+                    const almazGeo = new THREE.OctahedronGeometry(0.5, 0); // Almazga o'xshash shakl
+                    const almazMat = new THREE.MeshPhongMaterial({ 
+                        color: 0x00ffff, 
+                        emissive: 0x009999, // O'zidan nur taratish effekti
+                        shininess: 100 
+                    });
+                    const almaz = new THREE.Mesh(almazGeo, almazMat);
+                    almaz.position.set(lanes[randomLane], 1.2, z); // Havoda bir oz balandroq
+                    almaz.userData = { type: 'almaz' }; // Turi: almaz
+                    scene.add(almaz);
+                    objects.push(almaz);
+                } else {
+                    // TO'SIQ (Qizil konuslar)
+                    const obsGeo = new THREE.ConeGeometry(0.8, 2, 6);
+                    const obsMat = new THREE.MeshPhongMaterial({ color: 0xff3333 });
+                    const obs = new THREE.Mesh(obsGeo, obsMat);
+                    obs.position.set(lanes[randomLane], 1, z);
+                    obs.userData = { type: 'obstacle' }; // Turi: to'siq
+                    scene.add(obs);
+                    objects.push(obs);
+                }
+            }
+        }
+
+        function animate() {
+            if (gameActive) {
+                requestAnimationFrame(animate);
+
+                // 1. PERSONAJNING OLDINGA YUGURISHI
+                player.position.z -= playerSpeed;
+                
+                // Kamerani personaj bilan birga siljitish (orqada ushlab turish)
+                camera.position.z = player.position.z + 8;
+                camera.position.x = player.position.x * 0.5; // Kamera bir oz yon tomonga ergashadi
+                camera.lookAt(player.position.x, player.position.y + 1, player.position.z - 5);
+
+                // Tezlikni vaqt o'tishi bilan sekin oshirish
+                playerSpeed += 0.00002;
+
+                // 2. YO'LAKLAR O'RTASIDA RAVON HARAKAT (Lerp)
+                player.position.x = THREE.MathUtils.lerp(player.position.x, lanes[currentLane], 0.15);
+
+                // 3. TO'QNAShUVNI TEKShIRISh
+                const playerBox = new THREE.Box3().setFromObject(player); // Personajning chegara qutisi
+
+                objects.forEach((obj, index) => {
+                    // Faqat personajga yaqin obyektlarni tekshiramiz (optimallashtirish)
+                    if (Math.abs(obj.position.z - player.position.z) < 2) {
+                        
+                        const objBox = new THREE.Box3().setFromObject(obj); // Obyektning chegara qutisi
+                        
+                        if (playerBox.intersectsBox(objBox)) {
+                            
+                            if (obj.userData.type === 'obstacle') {
+                                // To'siqqa urildi
+                                gameOver();
+                            } else if (obj.userData.type === 'almaz') {
+                                // Almaz yig'di
+                                score += 1;
+                                document.getElementById('score-value').innerText = score;
+                                scene.remove(obj); // Sahna'dan olib tashlash
+                                objects.splice(index, 1); // Ro'yxatdan o'chirish
+                            }
+                        }
+                    }
+                });
+                
+            }
+            renderer.render(scene, camera);
+        }
+
+        function gameOver() {
+            gameActive = false;
+            document.getElementById('restart-menu').style.display = 'block';
+        }
+
+        function resetGame() {
+            // Sahifani qayta yuklash o'yinni noldan boshlashning eng oson yo'li
+            location.reload(); 
+        }
+
+        // OYNA O'LCHAMI O'ZGARIShIGA MOSLAShISh
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
